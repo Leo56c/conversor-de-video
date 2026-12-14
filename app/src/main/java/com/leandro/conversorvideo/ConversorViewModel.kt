@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class DialogoMensaje(
     val titulo: String,
@@ -616,16 +617,17 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
         trimHasta: String,
         onComplete: suspend (ReturnCode?) -> Unit
     ) {
-        @Volatile
-        var duracionTotalMs = withContext(Dispatchers.IO) {
-            try {
-                val info = FFprobeKit.getMediaInformation(entradaPath)?.mediaInformation
-                val sec = info?.duration?.toDoubleOrNull()
-                if (sec != null && sec > 0) (sec * 1000.0).toLong() else null
-            } catch (_: Throwable) {
-                null
+        val duracionTotalMs = AtomicLong(
+            withContext(Dispatchers.IO) {
+                try {
+                    val info = FFprobeKit.getMediaInformation(entradaPath)?.mediaInformation
+                    val sec = info?.duration?.toDoubleOrNull()
+                    if (sec != null && sec > 0) (sec * 1000.0).toLong() else -1L
+                } catch (_: Throwable) {
+                    -1L
+                }
             }
-        }
+        )
 
         val args = mutableListOf("-y")
 
@@ -675,18 +677,18 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                     val text = log.message?.trimEnd() ?: ""
                     if (text.isNotEmpty()) {
                         appendLog(text)
-                        if (duracionTotalMs == null) {
+                        if (duracionTotalMs.get() <= 0L) {
                             durationRegex.find(text)?.let { m ->
                                 val (h, mnt, s, _) = m.destructured
                                 val totalMs = (h.toLong() * 3600 + mnt.toLong() * 60 + s.toLong()) * 1000L
-                                if (totalMs > 0) duracionTotalMs = totalMs
+                                if (totalMs > 0) duracionTotalMs.compareAndSet(-1L, totalMs)
                             }
                         }
                     }
                 },
                 { stats ->
-                    val total = duracionTotalMs
-                    if (total != null && total > 0 && stats.time > 0) {
+                    val total = duracionTotalMs.get()
+                    if (total > 0 && stats.time > 0) {
                         val pct = ((stats.time * 100.0) / total).toInt().coerceIn(0, 100)
                         _uiState.update {
                             it.copy(progreso = pct, estado = "Convirtiendo... $pct%")
