@@ -63,6 +63,7 @@ enum class Resolucion(
 
 enum class FormatoYouTube(val etiqueta: String) {
     MP4_MEJOR("mp4 (mejor calidad)"),
+    MP4_ANDROID("mp4 Android (compatibilidad maxima)"),
     MP3_320("mp3 320k"),
     MP3_192("mp3 192k"),
     FLAC("flac"),

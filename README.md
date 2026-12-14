@@ -5,7 +5,7 @@ Versión Android del **Conversor de Video** (YouTube + FFmpeg), adaptada para co
 ## Funciones incluidas
 
 - **Descargar de YouTube** (`yt-dlp` integrado mediante `youtubedl-android`):
-  - Formatos: `mp4 (mejor calidad)`, `mp3 320k`, `mp3 192k`, `flac`, `mejor disponible`.
+  - Formatos: `mp4 (mejor calidad)`, `mp4 Android (compatibilidad maxima)`, `mp3 320k`, `mp3 192k`, `flac`, `mejor disponible`.
   - Recorte por rango (`Completo` / `Cortar` con `Desde` y `Hasta`).
   - Reintento automático con cliente alternativo (`android`) si falla la descarga principal.
   - Botón **Actualizar yt-dlp** directo desde la app.

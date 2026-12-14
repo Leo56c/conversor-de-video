@@ -276,21 +276,27 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                     activeYtProcessId = retryId
                     val retryReq = buildYoutubeRequest(url, ytDir, state, fallbackAndroid = true)
 
-                    val retryResp = withContext(Dispatchers.IO) {
-                        YoutubeDL.getInstance().execute(retryReq, retryId) { progress, _, line ->
-                            if (line.isNotBlank()) appendLog(line)
-                            if (progress >= 0f) {
-                                val pct = progress.toInt().coerceIn(0, 100)
-                                _uiState.update {
-                                    it.copy(progreso = pct, estado = "Descargando... $pct%")
+                    try {
+                        val retryResp = withContext(Dispatchers.IO) {
+                            YoutubeDL.getInstance().execute(retryReq, retryId) { progress, _, line ->
+                                if (line.isNotBlank()) appendLog(line)
+                                if (progress >= 0f) {
+                                    val pct = progress.toInt().coerceIn(0, 100)
+                                    _uiState.update {
+                                        it.copy(progreso = pct, estado = "Descargando... $pct%")
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (retryResp.exitCode == 0) {
-                        exito = true
-                    } else {
-                        ultimoError = retryResp.err.ifBlank { ultimoError ?: "Error en descarga" }
+                        if (retryResp.exitCode == 0) {
+                            exito = true
+                        } else {
+                            ultimoError = retryResp.err.ifBlank { ultimoError ?: "Error en descarga" }
+                        }
+                    } catch (e: YoutubeDL.CanceledException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        ultimoError = e.message ?: ultimoError
                     }
                 }
 
@@ -312,10 +318,68 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                     ?.maxByOrNull { it.lastModified() }
 
                 if (exito && descargado != null && descargado.exists()) {
+                    val base = descargado.name.substringBeforeLast('.', descargado.name)
+
+                    if (state.formatoYt == FormatoYouTube.MP4_ANDROID) {
+                        val outDir = File(StorageHelper.getWorkDir(context), "outputs").apply {
+                            deleteRecursively()
+                            mkdirs()
+                        }
+                        val salidaAndroid = File(outDir, "${base}_android.mp4")
+
+                        _uiState.update {
+                            it.copy(
+                                descargando = false,
+                                progreso = 0,
+                                mostrarPorcentaje = true,
+                                estado = "Convirtiendo a formato Android..."
+                            )
+                        }
+                        appendLog("\n[Convirtiendo descarga a Android (compatibilidad maxima)...]")
+
+                        ejecutarFfmpeg(
+                            entradaPath = descargado.absolutePath,
+                            salidaTemp = salidaAndroid,
+                            formato = FormatoSalida.ANDROID_MAX_COMPAT,
+                            resolucion = Resolucion.ORIGINAL,
+                            cortar = false,
+                            trimDesde = "",
+                            trimHasta = ""
+                        ) { rc ->
+                            handleConversionResult(
+                                context = context,
+                                rc = rc,
+                                salidaTemp = salidaAndroid,
+                                customUri = null,
+                                customName = salidaAndroid.name,
+                                onSaved = { destinoTexto ->
+                                    val extSalida = _uiState.value.formatoSalida.extension
+                                    _uiState.update {
+                                        it.copy(
+                                            ocupado = false,
+                                            descargando = false,
+                                            progreso = 100,
+                                            mostrarPorcentaje = false,
+                                            estado = "Descarga Android completada.",
+                                            archivoEntradaNombre = descargado.name,
+                                            archivoEntradaLocalPath = descargado.absolutePath,
+                                            archivoSalidaNombre = "${base}_convertido$extSalida",
+                                            destinoCustomUri = null,
+                                            dialogo = DialogoMensaje(
+                                                "Listo",
+                                                "Video Android guardado en:\n$destinoTexto"
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                        return@launch
+                    }
+
                     val rutaPublica = withContext(Dispatchers.IO) {
                         StorageHelper.exportToPublicDownloads(context, descargado)
                     }
-                    val base = descargado.name.substringBeforeLast('.', descargado.name)
                     val extSalida = _uiState.value.formatoSalida.extension
 
                     _uiState.update {
@@ -396,7 +460,7 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                     addOption("-x")
                     addOption("--audio-format", "flac")
                 }
-                FormatoYouTube.MP4_MEJOR -> {
+                FormatoYouTube.MP4_MEJOR, FormatoYouTube.MP4_ANDROID -> {
                     if (fallbackAndroid) {
                         addOption("-f", "18")
                     } else {
@@ -481,133 +545,176 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
             )
             val salidaTemp = File(outDir, safeOutName)
 
-            val duracionTotalMs = withContext(Dispatchers.IO) {
-                val info = FFprobeKit.getMediaInformation(entradaPath)?.mediaInformation
-                val sec = info?.duration?.toDoubleOrNull()
-                if (sec != null && sec > 0) (sec * 1000.0).toLong() else null
-            }
-
-            val args = mutableListOf("-y")
-
-            if (state.cortar) {
-                val desde = state.trimDesde.trim()
-                if (desde.isNotEmpty()) {
-                    args += listOf("-ss", desde)
-                }
-            }
-
-            args += listOf("-i", entradaPath)
-
-            if (state.cortar) {
-                val hasta = state.trimHasta.trim()
-                if (hasta.isNotEmpty()) {
-                    args += listOf("-to", hasta)
-                }
-            }
-
-            val res = state.resolucion
-            if (!state.formatoSalida.soloAudio && res.ancho != null && res.alto != null) {
-                val w = res.ancho
-                val h = res.alto
-                args += listOf(
-                    "-vf",
-                    "scale=$w:$h:force_original_aspect_ratio=decrease,pad=$w:$h:(ow-iw)/2:(oh-ih)/2"
+            ejecutarFfmpeg(
+                entradaPath = entradaPath,
+                salidaTemp = salidaTemp,
+                formato = state.formatoSalida,
+                resolucion = state.resolucion,
+                cortar = state.cortar,
+                trimDesde = state.trimDesde,
+                trimHasta = state.trimHasta
+            ) { rc ->
+                handleConversionResult(
+                    context = context,
+                    rc = rc,
+                    salidaTemp = salidaTemp,
+                    customUri = _uiState.value.destinoCustomUri,
+                    customName = state.archivoSalidaNombre,
+                    onSaved = { destinoTexto ->
+                        _uiState.update {
+                            it.copy(
+                                ocupado = false,
+                                progreso = 100,
+                                mostrarPorcentaje = false,
+                                estado = "Conversión completada con éxito.",
+                                dialogo = DialogoMensaje(
+                                    "Listo",
+                                    "Video guardado en:\n$destinoTexto"
+                                )
+                            )
+                        }
+                    }
                 )
             }
+        }
+    }
 
-            args += state.formatoSalida.args
-            args += salidaTemp.absolutePath
+    private suspend fun ejecutarFfmpeg(
+        entradaPath: String,
+        salidaTemp: File,
+        formato: FormatoSalida,
+        resolucion: Resolucion,
+        cortar: Boolean,
+        trimDesde: String,
+        trimHasta: String,
+        onComplete: suspend (ReturnCode?) -> Unit
+    ) {
+        val duracionTotalMs = withContext(Dispatchers.IO) {
+            val info = FFprobeKit.getMediaInformation(entradaPath)?.mediaInformation
+            val sec = info?.duration?.toDoubleOrNull()
+            if (sec != null && sec > 0) (sec * 1000.0).toLong() else null
+        }
 
-            appendLog("Comando: ffmpeg ${args.joinToString(" ")}")
+        val args = mutableListOf("-y")
 
-            val session = FFmpegKit.executeWithArgumentsAsync(
-                args.toTypedArray(),
-                { completedSession ->
-                    activeFfmpegSessionId = null
-                    val rc = completedSession.returnCode
+        if (cortar) {
+            val desde = trimDesde.trim()
+            if (desde.isNotEmpty()) {
+                args += listOf("-ss", desde)
+            }
+        }
 
-                    viewModelScope.launch {
-                        when {
-                            cancelado || ReturnCode.isCancel(rc) -> {
-                                withContext(Dispatchers.IO) { salidaTemp.delete() }
-                                appendLog("\n[Proceso detenido por el usuario]")
-                                _uiState.update {
-                                    it.copy(
-                                        ocupado = false,
-                                        mostrarPorcentaje = false,
-                                        estado = "Conversión detenida por el usuario."
-                                    )
-                                }
-                            }
-                            ReturnCode.isSuccess(rc) && salidaTemp.exists() -> {
-                                try {
-                                    val destinoTexto = withContext(Dispatchers.IO) {
-                                        val customUri = _uiState.value.destinoCustomUri
-                                        if (customUri != null) {
-                                            StorageHelper.copyFileToUri(context, salidaTemp, customUri)
-                                            state.archivoSalidaNombre
-                                        } else {
-                                            StorageHelper.exportToPublicDownloads(context, salidaTemp)
-                                        }
-                                    }
-                                    withContext(Dispatchers.IO) { salidaTemp.delete() }
-                                    _uiState.update {
-                                        it.copy(
-                                            ocupado = false,
-                                            progreso = 100,
-                                            mostrarPorcentaje = false,
-                                            estado = "Conversión completada con éxito.",
-                                            dialogo = DialogoMensaje(
-                                                "Listo",
-                                                "Video guardado en:\n$destinoTexto"
-                                            )
-                                        )
-                                    }
-                                } catch (e: Throwable) {
-                                    val msg = e.message ?: "Error al guardar el archivo convertido."
-                                    appendLog("\n[ERROR] $msg")
-                                    _uiState.update {
-                                        it.copy(
-                                            ocupado = false,
-                                            mostrarPorcentaje = false,
-                                            estado = "Error al guardar archivo.",
-                                            dialogo = DialogoMensaje("Error", msg, esError = true)
-                                        )
-                                    }
-                                }
-                            }
-                            else -> {
-                                appendLog("\n[ERROR] FFmpeg finalizó con código ${rc?.value ?: -1}")
-                                _uiState.update {
-                                    it.copy(
-                                        ocupado = false,
-                                        mostrarPorcentaje = false,
-                                        estado = "La conversión falló. Revisá el detalle.",
-                                        dialogo = DialogoMensaje(
-                                            "Error",
-                                            "ffmpeg finalizó con código ${rc?.value ?: -1}.",
-                                            esError = true
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                },
-                { log ->
-                    val text = log.message?.trimEnd() ?: ""
-                    if (text.isNotEmpty()) appendLog(text)
-                },
-                { stats ->
-                    if (duracionTotalMs != null && duracionTotalMs > 0 && stats.time > 0) {
-                        val pct = ((stats.time * 100.0) / duracionTotalMs).toInt().coerceIn(0, 100)
-                        _uiState.update {
-                            it.copy(progreso = pct, estado = "Convirtiendo... $pct%")
-                        }
+        args += listOf("-i", entradaPath)
+
+        if (cortar) {
+            val hasta = trimHasta.trim()
+            if (hasta.isNotEmpty()) {
+                args += listOf("-to", hasta)
+            }
+        }
+
+        if (!formato.soloAudio && resolucion.ancho != null && resolucion.alto != null) {
+            val w = resolucion.ancho
+            val h = resolucion.alto
+            args += listOf(
+                "-vf",
+                "scale=$w:$h:force_original_aspect_ratio=decrease,pad=$w:$h:(ow-iw)/2:(oh-ih)/2"
+            )
+        }
+
+        args += formato.args
+        args += salidaTemp.absolutePath
+
+        appendLog("Comando: ffmpeg ${args.joinToString(" ")}")
+
+        val session = FFmpegKit.executeWithArgumentsAsync(
+            args.toTypedArray(),
+            { completedSession ->
+                activeFfmpegSessionId = null
+                val rc = completedSession.returnCode
+                viewModelScope.launch {
+                    onComplete(rc)
+                }
+            },
+            { log ->
+                val text = log.message?.trimEnd() ?: ""
+                if (text.isNotEmpty()) appendLog(text)
+            },
+            { stats ->
+                if (duracionTotalMs != null && duracionTotalMs > 0 && stats.time > 0) {
+                    val pct = ((stats.time * 100.0) / duracionTotalMs).toInt().coerceIn(0, 100)
+                    _uiState.update {
+                        it.copy(progreso = pct, estado = "Convirtiendo... $pct%")
                     }
                 }
-            )
-            activeFfmpegSessionId = session.sessionId
+            }
+        )
+        activeFfmpegSessionId = session.sessionId
+    }
+
+    private suspend fun handleConversionResult(
+        context: Application,
+        rc: ReturnCode?,
+        salidaTemp: File,
+        customUri: Uri?,
+        customName: String,
+        onSaved: (String) -> Unit
+    ) {
+        when {
+            cancelado || ReturnCode.isCancel(rc) -> {
+                withContext(Dispatchers.IO) { salidaTemp.delete() }
+                appendLog("\n[Proceso detenido por el usuario]")
+                _uiState.update {
+                    it.copy(
+                        ocupado = false,
+                        descargando = false,
+                        mostrarPorcentaje = false,
+                        estado = "Conversión detenida por el usuario."
+                    )
+                }
+            }
+            ReturnCode.isSuccess(rc) && salidaTemp.exists() -> {
+                try {
+                    val destinoTexto = withContext(Dispatchers.IO) {
+                        if (customUri != null) {
+                            StorageHelper.copyFileToUri(context, salidaTemp, customUri)
+                            customName
+                        } else {
+                            StorageHelper.exportToPublicDownloads(context, salidaTemp)
+                        }
+                    }
+                    withContext(Dispatchers.IO) { salidaTemp.delete() }
+                    onSaved(destinoTexto)
+                } catch (e: Throwable) {
+                    val msg = e.message ?: "Error al guardar el archivo convertido."
+                    appendLog("\n[ERROR] $msg")
+                    _uiState.update {
+                        it.copy(
+                            ocupado = false,
+                            descargando = false,
+                            mostrarPorcentaje = false,
+                            estado = "Error al guardar archivo.",
+                            dialogo = DialogoMensaje("Error", msg, esError = true)
+                        )
+                    }
+                }
+            }
+            else -> {
+                appendLog("\n[ERROR] FFmpeg finalizó con código ${rc?.value ?: -1}")
+                _uiState.update {
+                    it.copy(
+                        ocupado = false,
+                        descargando = false,
+                        mostrarPorcentaje = false,
+                        estado = "La conversión falló. Revisá el detalle.",
+                        dialogo = DialogoMensaje(
+                            "Error",
+                            "ffmpeg finalizó con código ${rc?.value ?: -1}.",
+                            esError = true
+                        )
+                    )
+                }
+            }
         }
     }
 
