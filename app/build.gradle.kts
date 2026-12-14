@@ -68,12 +68,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // yt-dlp + FFmpeg para YouTube (0.18.0 evita regresión de libc++_shared.so en 0.18.1)
+    // yt-dlp + FFmpeg (incluye libffmpeg.so con libx264, libmp3lame, aac, mpeg4 para arm64 y armv7)
     val youtubedlAndroid = "0.18.0"
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid")
-
-    // FFmpegKit Full-GPL (incluye libx264, libmp3lame, aac, mpeg4, arm64-v8a y armeabi-v7a)
-    implementation("com.moizhassan.ffmpeg:ffmpeg-kit-16kb:6.1.1")
-    implementation("com.arthenica:smart-exception-java:0.2.1")
 }

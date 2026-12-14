@@ -4,9 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.FFprobeKit
-import com.arthenica.ffmpegkit.ReturnCode
+import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
@@ -16,9 +14,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 
 data class DialogoMensaje(
     val titulo: String,
@@ -63,7 +62,7 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
     private var activeYtProcessId: String? = null
 
     @Volatile
-    private var activeFfmpegSessionId: Long? = null
+    private var activeFfmpegProcess: Process? = null
 
     init {
         val crashFile = File(application.filesDir, ConversorApp.CRASH_FILE_NAME)
@@ -355,42 +354,35 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                         appendLog("\n[Convirtiendo descarga a Android (compatibilidad maxima)...]")
 
                         ejecutarFfmpeg(
+                            context = context,
                             entradaPath = descargado.absolutePath,
                             salidaTemp = salidaAndroid,
                             formato = FormatoSalida.ANDROID_MAX_COMPAT,
                             resolucion = Resolucion.ORIGINAL,
                             cortar = false,
                             trimDesde = "",
-                            trimHasta = ""
-                        ) { rc ->
-                            handleConversionResult(
-                                context = context,
-                                rc = rc,
-                                salidaTemp = salidaAndroid,
-                                customUri = null,
-                                customName = salidaAndroid.name,
-                                onSaved = { destinoTexto ->
-                                    val extSalida = _uiState.value.formatoSalida.extension
-                                    _uiState.update {
-                                        it.copy(
-                                            ocupado = false,
-                                            descargando = false,
-                                            progreso = 100,
-                                            mostrarPorcentaje = false,
-                                            estado = "Descarga Android completada.",
-                                            archivoEntradaNombre = descargado.name,
-                                            archivoEntradaLocalPath = descargado.absolutePath,
-                                            archivoSalidaNombre = "${base}_convertido$extSalida",
-                                            destinoCustomUri = null,
-                                            dialogo = DialogoMensaje(
-                                                "Listo",
-                                                "Video Android guardado en:\n$destinoTexto"
-                                            )
+                            trimHasta = "",
+                            onSuccess = { destinoTexto ->
+                                val extSalida = _uiState.value.formatoSalida.extension
+                                _uiState.update {
+                                    it.copy(
+                                        ocupado = false,
+                                        descargando = false,
+                                        progreso = 100,
+                                        mostrarPorcentaje = false,
+                                        estado = "Descarga Android completada.",
+                                        archivoEntradaNombre = descargado.name,
+                                        archivoEntradaLocalPath = descargado.absolutePath,
+                                        archivoSalidaNombre = "${base}_convertido$extSalida",
+                                        destinoCustomUri = null,
+                                        dialogo = DialogoMensaje(
+                                            "Listo",
+                                            "Video Android guardado en:\n$destinoTexto"
                                         )
-                                    }
+                                    )
                                 }
-                            )
-                        }
+                            }
+                        )
                         return@launch
                     }
 
@@ -574,40 +566,36 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
             val salidaTemp = File(outDir, safeOutName)
 
             ejecutarFfmpeg(
+                context = context,
                 entradaPath = entradaPath,
                 salidaTemp = salidaTemp,
                 formato = state.formatoSalida,
                 resolucion = state.resolucion,
                 cortar = state.cortar,
                 trimDesde = state.trimDesde,
-                trimHasta = state.trimHasta
-            ) { rc ->
-                handleConversionResult(
-                    context = context,
-                    rc = rc,
-                    salidaTemp = salidaTemp,
-                    customUri = _uiState.value.destinoCustomUri,
-                    customName = state.archivoSalidaNombre,
-                    onSaved = { destinoTexto ->
-                        _uiState.update {
-                            it.copy(
-                                ocupado = false,
-                                progreso = 100,
-                                mostrarPorcentaje = false,
-                                estado = "Conversión completada con éxito.",
-                                dialogo = DialogoMensaje(
-                                    "Listo",
-                                    "Video guardado en:\n$destinoTexto"
-                                )
+                trimHasta = state.trimHasta,
+                customUri = _uiState.value.destinoCustomUri,
+                customName = state.archivoSalidaNombre,
+                onSuccess = { destinoTexto ->
+                    _uiState.update {
+                        it.copy(
+                            ocupado = false,
+                            progreso = 100,
+                            mostrarPorcentaje = false,
+                            estado = "Conversión completada con éxito.",
+                            dialogo = DialogoMensaje(
+                                "Listo",
+                                "Video guardado en:\n$destinoTexto"
                             )
-                        }
+                        )
                     }
-                )
-            }
+                }
+            )
         }
     }
 
     private suspend fun ejecutarFfmpeg(
+        context: Application,
         entradaPath: String,
         salidaTemp: File,
         formato: FormatoSalida,
@@ -615,19 +603,27 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
         cortar: Boolean,
         trimDesde: String,
         trimHasta: String,
-        onComplete: suspend (ReturnCode?) -> Unit
+        customUri: Uri? = null,
+        customName: String = salidaTemp.name,
+        onSuccess: (String) -> Unit
     ) {
-        val duracionTotalMs = AtomicLong(
-            withContext(Dispatchers.IO) {
-                try {
-                    val info = FFprobeKit.getMediaInformation(entradaPath)?.mediaInformation
-                    val sec = info?.duration?.toDoubleOrNull()
-                    if (sec != null && sec > 0) (sec * 1000.0).toLong() else -1L
-                } catch (_: Throwable) {
-                    -1L
-                }
+        val nativeLibDir = File(context.applicationInfo.nativeLibraryDir)
+        val ffmpegBin = File(nativeLibDir, "libffmpeg.so")
+
+        if (!ffmpegBin.exists()) {
+            val msg = "No se encontró libffmpeg.so en ${nativeLibDir.absolutePath}"
+            appendLog("\n[ERROR] $msg")
+            _uiState.update {
+                it.copy(
+                    ocupado = false,
+                    descargando = false,
+                    mostrarPorcentaje = false,
+                    estado = "Falta binario FFmpeg.",
+                    dialogo = DialogoMensaje("Error", msg, esError = true)
+                )
             }
-        )
+            return
+        }
 
         val args = mutableListOf("-y")
 
@@ -661,68 +657,95 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
 
         appendLog("Comando: ffmpeg ${args.joinToString(" ")}")
 
-        val durationRegex = Regex("""Duration:\s*(\d+):(\d+):(\d+)\.(\d+)""")
+        val packagesDir = File(File(context.noBackupFilesDir, "youtubedl-android"), "packages")
+        val ffmpegUsrLib = File(packagesDir, "ffmpeg/usr/lib").absolutePath
+        val pythonUsrLib = File(packagesDir, "python/usr/lib").absolutePath
+        val ldLibraryPath = "$ffmpegUsrLib:$pythonUsrLib:${nativeLibDir.absolutePath}"
+
+        var exitCode = -1
+        var lastErrorLine = ""
 
         try {
-            val session = FFmpegKit.executeWithArgumentsAsync(
-                args.toTypedArray(),
-                { completedSession ->
-                    activeFfmpegSessionId = null
-                    val rc = completedSession.returnCode
-                    viewModelScope.launch {
-                        onComplete(rc)
-                    }
-                },
-                { log ->
-                    val text = log.message?.trimEnd() ?: ""
-                    if (text.isNotEmpty()) {
-                        appendLog(text)
-                        if (duracionTotalMs.get() <= 0L) {
-                            durationRegex.find(text)?.let { m ->
-                                val (h, mnt, s, _) = m.destructured
-                                val totalMs = (h.toLong() * 3600 + mnt.toLong() * 60 + s.toLong()) * 1000L
-                                if (totalMs > 0) duracionTotalMs.compareAndSet(-1L, totalMs)
-                            }
-                        }
-                    }
-                },
-                { stats ->
-                    val total = duracionTotalMs.get()
-                    if (total > 0 && stats.time > 0) {
-                        val pct = ((stats.time * 100.0) / total).toInt().coerceIn(0, 100)
-                        _uiState.update {
-                            it.copy(progreso = pct, estado = "Convirtiendo... $pct%")
-                        }
+            withContext(Dispatchers.IO) {
+                FFmpeg.getInstance().init(context)
+
+                val pb = ProcessBuilder(listOf(ffmpegBin.absolutePath) + args).apply {
+                    redirectErrorStream(true)
+                    environment().apply {
+                        put("LD_LIBRARY_PATH", ldLibraryPath)
+                        put("TMPDIR", context.cacheDir.absolutePath)
                     }
                 }
-            )
-            activeFfmpegSessionId = session.sessionId
-        } catch (e: Throwable) {
-            activeFfmpegSessionId = null
-            val msg = e.message ?: e::class.java.simpleName
-            appendLog("\n[ERROR FFmpegKit] $msg")
-            _uiState.update {
-                it.copy(
-                    ocupado = false,
-                    descargando = false,
-                    mostrarPorcentaje = false,
-                    estado = "No se pudo iniciar FFmpeg.",
-                    dialogo = DialogoMensaje("Error al iniciar FFmpeg", msg, esError = true)
-                )
+
+                val process = pb.start()
+                activeFfmpegProcess = process
+
+                val durationRegex = Regex("""Duration:\s*(\d+):(\d+):(\d+)\.(\d+)""")
+                val timeRegex = Regex("""time=(\d+):(\d+):(\d+)\.(\d+)""")
+                var duracionTotalSeg = 0L
+
+                BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                    var line: String? = reader.readLine()
+                    while (line != null) {
+                        val texto = line.trimEnd()
+                        if (texto.isNotEmpty()) {
+                            appendLog(texto)
+                            lastErrorLine = texto
+
+                            if (duracionTotalSeg <= 0L) {
+                                durationRegex.find(texto)?.let { m ->
+                                    val (h, mnt, s, _) = m.destructured
+                                    duracionTotalSeg = h.toLong() * 3600 + mnt.toLong() * 60 + s.toLong()
+                                }
+                            }
+
+                            if (duracionTotalSeg > 0L) {
+                                timeRegex.find(texto)?.let { m2 ->
+                                    val (h, mnt, s, _) = m2.destructured
+                                    val actualSeg = h.toLong() * 3600 + mnt.toLong() * 60 + s.toLong()
+                                    val pct = ((actualSeg * 100L) / duracionTotalSeg).toInt().coerceIn(0, 100)
+                                    _uiState.update {
+                                        it.copy(progreso = pct, estado = "Convirtiendo... $pct%")
+                                    }
+                                }
+                            }
+                        }
+                        line = reader.readLine()
+                    }
+                }
+
+                exitCode = process.waitFor()
             }
+        } catch (e: Throwable) {
+            val msg = e.message ?: e::class.java.simpleName
+            lastErrorLine = msg
+            appendLog("\n[ERROR FFmpeg] $msg")
+        } finally {
+            activeFfmpegProcess = null
         }
+
+        handleConversionResult(
+            context = context,
+            exitCode = exitCode,
+            lastErrorLine = lastErrorLine,
+            salidaTemp = salidaTemp,
+            customUri = customUri,
+            customName = customName,
+            onSaved = onSuccess
+        )
     }
 
     private suspend fun handleConversionResult(
         context: Application,
-        rc: ReturnCode?,
+        exitCode: Int,
+        lastErrorLine: String,
         salidaTemp: File,
         customUri: Uri?,
         customName: String,
         onSaved: (String) -> Unit
     ) {
         when {
-            cancelado || ReturnCode.isCancel(rc) -> {
+            cancelado -> {
                 withContext(Dispatchers.IO) { salidaTemp.delete() }
                 appendLog("\n[Proceso detenido por el usuario]")
                 _uiState.update {
@@ -734,7 +757,7 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }
-            ReturnCode.isSuccess(rc) && salidaTemp.exists() -> {
+            exitCode == 0 && salidaTemp.exists() -> {
                 try {
                     val destinoTexto = withContext(Dispatchers.IO) {
                         if (customUri != null) {
@@ -761,7 +784,8 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
             else -> {
-                appendLog("\n[ERROR] FFmpeg finalizó con código ${rc?.value ?: -1}")
+                val detalle = if (lastErrorLine.isNotBlank()) "\n$lastErrorLine" else ""
+                appendLog("\n[ERROR] FFmpeg finalizó con código $exitCode")
                 _uiState.update {
                     it.copy(
                         ocupado = false,
@@ -770,7 +794,7 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                         estado = "La conversión falló. Revisá el detalle.",
                         dialogo = DialogoMensaje(
                             "Error",
-                            "ffmpeg finalizó con código ${rc?.value ?: -1}.",
+                            "ffmpeg finalizó con código $exitCode.$detalle",
                             esError = true
                         )
                     )
@@ -797,8 +821,10 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         } else {
-            activeFfmpegSessionId?.let { id ->
-                FFmpegKit.cancel(id)
+            activeFfmpegProcess?.let { proc ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { proc.destroy() }
+                }
             }
         }
     }
