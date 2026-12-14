@@ -65,6 +65,22 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
     private var activeFfmpegSessionId: Long? = null
 
     init {
+        val crashFile = File(application.filesDir, ConversorApp.CRASH_FILE_NAME)
+        if (crashFile.exists()) {
+            val crashText = runCatching { crashFile.readText() }.getOrNull()
+            runCatching { crashFile.delete() }
+            if (!crashText.isNullOrBlank()) {
+                val resumen = crashText.lines().take(12).joinToString("\n")
+                appendLog("[ÚLTIMO ERROR INESPERADO]\n$crashText")
+                _uiState.update {
+                    it.copy(
+                        estado = "Se recuperó un error anterior.",
+                        dialogo = DialogoMensaje("Error en ejecución anterior", resumen, esError = true)
+                    )
+                }
+            }
+        }
+
         ConversorApp.initError?.let { err ->
             appendLog("[AVISO] Error al inicializar librerías nativas: $err")
             _uiState.update {
@@ -460,11 +476,22 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                     addOption("-x")
                     addOption("--audio-format", "flac")
                 }
-                FormatoYouTube.MP4_MEJOR, FormatoYouTube.MP4_ANDROID -> {
+                FormatoYouTube.MP4_MEJOR -> {
                     if (fallbackAndroid) {
                         addOption("-f", "18")
                     } else {
                         addOption("-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best")
+                        addOption("--merge-output-format", "mp4")
+                    }
+                }
+                FormatoYouTube.MP4_ANDROID -> {
+                    if (fallbackAndroid) {
+                        addOption("-f", "18")
+                    } else {
+                        addOption(
+                            "-f",
+                            "bestvideo[vcodec^=avc1][height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+                        )
                         addOption("--merge-output-format", "mp4")
                     }
                 }
@@ -589,10 +616,15 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
         trimHasta: String,
         onComplete: suspend (ReturnCode?) -> Unit
     ) {
-        val duracionTotalMs = withContext(Dispatchers.IO) {
-            val info = FFprobeKit.getMediaInformation(entradaPath)?.mediaInformation
-            val sec = info?.duration?.toDoubleOrNull()
-            if (sec != null && sec > 0) (sec * 1000.0).toLong() else null
+        @Volatile
+        var duracionTotalMs = withContext(Dispatchers.IO) {
+            try {
+                val info = FFprobeKit.getMediaInformation(entradaPath)?.mediaInformation
+                val sec = info?.duration?.toDoubleOrNull()
+                if (sec != null && sec > 0) (sec * 1000.0).toLong() else null
+            } catch (_: Throwable) {
+                null
+            }
         }
 
         val args = mutableListOf("-y")
@@ -627,29 +659,56 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
 
         appendLog("Comando: ffmpeg ${args.joinToString(" ")}")
 
-        val session = FFmpegKit.executeWithArgumentsAsync(
-            args.toTypedArray(),
-            { completedSession ->
-                activeFfmpegSessionId = null
-                val rc = completedSession.returnCode
-                viewModelScope.launch {
-                    onComplete(rc)
-                }
-            },
-            { log ->
-                val text = log.message?.trimEnd() ?: ""
-                if (text.isNotEmpty()) appendLog(text)
-            },
-            { stats ->
-                if (duracionTotalMs != null && duracionTotalMs > 0 && stats.time > 0) {
-                    val pct = ((stats.time * 100.0) / duracionTotalMs).toInt().coerceIn(0, 100)
-                    _uiState.update {
-                        it.copy(progreso = pct, estado = "Convirtiendo... $pct%")
+        val durationRegex = Regex("""Duration:\s*(\d+):(\d+):(\d+)\.(\d+)""")
+
+        try {
+            val session = FFmpegKit.executeWithArgumentsAsync(
+                args.toTypedArray(),
+                { completedSession ->
+                    activeFfmpegSessionId = null
+                    val rc = completedSession.returnCode
+                    viewModelScope.launch {
+                        onComplete(rc)
+                    }
+                },
+                { log ->
+                    val text = log.message?.trimEnd() ?: ""
+                    if (text.isNotEmpty()) {
+                        appendLog(text)
+                        if (duracionTotalMs == null) {
+                            durationRegex.find(text)?.let { m ->
+                                val (h, mnt, s, _) = m.destructured
+                                val totalMs = (h.toLong() * 3600 + mnt.toLong() * 60 + s.toLong()) * 1000L
+                                if (totalMs > 0) duracionTotalMs = totalMs
+                            }
+                        }
+                    }
+                },
+                { stats ->
+                    val total = duracionTotalMs
+                    if (total != null && total > 0 && stats.time > 0) {
+                        val pct = ((stats.time * 100.0) / total).toInt().coerceIn(0, 100)
+                        _uiState.update {
+                            it.copy(progreso = pct, estado = "Convirtiendo... $pct%")
+                        }
                     }
                 }
+            )
+            activeFfmpegSessionId = session.sessionId
+        } catch (e: Throwable) {
+            activeFfmpegSessionId = null
+            val msg = e.message ?: e::class.java.simpleName
+            appendLog("\n[ERROR FFmpegKit] $msg")
+            _uiState.update {
+                it.copy(
+                    ocupado = false,
+                    descargando = false,
+                    mostrarPorcentaje = false,
+                    estado = "No se pudo iniciar FFmpeg.",
+                    dialogo = DialogoMensaje("Error al iniciar FFmpeg", msg, esError = true)
+                )
             }
-        )
-        activeFfmpegSessionId = session.sessionId
+        }
     }
 
     private suspend fun handleConversionResult(

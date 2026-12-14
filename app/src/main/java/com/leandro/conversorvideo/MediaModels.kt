@@ -10,7 +10,7 @@ enum class FormatoSalida(
         etiqueta = "MP4 (estandar)",
         extension = ".mp4",
         args = listOf(
-            "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-threads", "2",
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"
         )
     ),
@@ -18,7 +18,7 @@ enum class FormatoSalida(
         etiqueta = "MKV (Matroska)",
         extension = ".mkv",
         args = listOf(
-            "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-threads", "2",
             "-c:a", "aac", "-b:a", "160k"
         )
     ),
@@ -35,7 +35,7 @@ enum class FormatoSalida(
         extension = ".mp4",
         args = listOf(
             "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.0",
-            "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "2",
             "-c:a", "aac", "-b:a", "128k", "-ac", "2",
             "-movflags", "+faststart"
         )
