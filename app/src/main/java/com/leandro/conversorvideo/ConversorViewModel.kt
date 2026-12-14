@@ -261,17 +261,7 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                 var ultimoError: String? = null
 
                 try {
-                    val response = withContext(Dispatchers.IO) {
-                        YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
-                            if (line.isNotBlank()) appendLog(line)
-                            if (progress >= 0f) {
-                                val pct = progress.toInt().coerceIn(0, 100)
-                                _uiState.update {
-                                    it.copy(progreso = pct, estado = "Descargando... $pct%")
-                                }
-                            }
-                        }
-                    }
+                    val response = ejecutarYtDlp(request, processId)
                     if (response.exitCode == 0) {
                         exito = true
                     } else {
@@ -283,9 +273,12 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                     ultimoError = e.message
                 }
 
-                // Reintento con cliente android + formato 18 si falló y no fue cancelado
+                // Reintento con clientes alternativos y selector flexible si falló
                 if (!exito && !cancelado) {
-                    appendLog("\n[Reintentando con cliente alternativo (android)...]")
+                    if (!ultimoError.isNullOrBlank()) {
+                        appendLog("[Intento 1 falló] $ultimoError")
+                    }
+                    appendLog("\n[Reintentando con clientes alternativos...]")
                     _uiState.update { it.copy(estado = "Reintentando descarga...") }
 
                     val retryId = "yt_retry_${UUID.randomUUID()}"
@@ -293,17 +286,7 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                     val retryReq = buildYoutubeRequest(url, ytDir, state, fallbackAndroid = true)
 
                     try {
-                        val retryResp = withContext(Dispatchers.IO) {
-                            YoutubeDL.getInstance().execute(retryReq, retryId) { progress, _, line ->
-                                if (line.isNotBlank()) appendLog(line)
-                                if (progress >= 0f) {
-                                    val pct = progress.toInt().coerceIn(0, 100)
-                                    _uiState.update {
-                                        it.copy(progreso = pct, estado = "Descargando... $pct%")
-                                    }
-                                }
-                            }
-                        }
+                        val retryResp = ejecutarYtDlp(retryReq, retryId)
                         if (retryResp.exitCode == 0) {
                             exito = true
                         } else {
@@ -439,6 +422,19 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private suspend fun ejecutarYtDlp(request: YoutubeDLRequest, processId: String) =
+        withContext(Dispatchers.IO) {
+            YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
+                if (line.isNotBlank()) appendLog(line)
+                if (progress >= 0f) {
+                    val pct = progress.toInt().coerceIn(0, 100)
+                    _uiState.update {
+                        it.copy(progreso = pct, estado = "Descargando... $pct%")
+                    }
+                }
+            }
+        }
+
     private fun buildYoutubeRequest(
         url: String,
         outputDir: File,
@@ -450,50 +446,54 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
             addOption("--newline")
             addOption("--no-warnings")
 
+            val libqjs = File(getApplication<Application>().applicationInfo.nativeLibraryDir, "libqjs.so")
+            if (libqjs.exists()) {
+                addOption("--js-runtimes", "quickjs:${libqjs.absolutePath}")
+            }
+
             if (fallbackAndroid) {
-                addOption("--extractor-args", "youtube:player_client=android")
+                addOption("--extractor-args", "youtube:player_client=android_vr,android,web_embedded")
             }
 
             when (state.formatoYt) {
                 FormatoYouTube.MP3_320 -> {
+                    addOption("-f", "ba/b")
                     addOption("-x")
                     addOption("--audio-format", "mp3")
                     addOption("--audio-quality", "0")
                 }
                 FormatoYouTube.MP3_192 -> {
+                    addOption("-f", "ba/b")
                     addOption("-x")
                     addOption("--audio-format", "mp3")
                     addOption("--audio-quality", "5")
                 }
                 FormatoYouTube.FLAC -> {
+                    addOption("-f", "ba/b")
                     addOption("-x")
                     addOption("--audio-format", "flac")
                 }
                 FormatoYouTube.MP4_MEJOR -> {
                     if (fallbackAndroid) {
-                        addOption("-f", "18")
+                        addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b")
                     } else {
-                        addOption("-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best")
-                        addOption("--merge-output-format", "mp4")
+                        addOption("-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/b[ext=mp4]/bv*+ba/b")
                     }
+                    addOption("--merge-output-format", "mp4")
                 }
                 FormatoYouTube.MP4_ANDROID -> {
                     if (fallbackAndroid) {
-                        addOption("-f", "18")
+                        addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b")
                     } else {
                         addOption(
                             "-f",
-                            "bestvideo[vcodec^=avc1][height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+                            "bestvideo[vcodec^=avc1][height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/b[ext=mp4]/bv*+ba/b"
                         )
-                        addOption("--merge-output-format", "mp4")
                     }
+                    addOption("--merge-output-format", "mp4")
                 }
                 FormatoYouTube.MEJOR_DISPONIBLE -> {
-                    if (fallbackAndroid) {
-                        addOption("-f", "18")
-                    } else {
-                        addOption("-f", "bestvideo+bestaudio/best")
-                    }
+                    addOption("-f", "bv*+ba/b")
                 }
             }
 

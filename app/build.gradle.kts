@@ -68,8 +68,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // yt-dlp + FFmpeg (incluye libffmpeg.so con libx264, libmp3lame, aac, mpeg4 para arm64 y armv7)
-    val youtubedlAndroid = "0.18.0"
-    implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid")
+    // yt-dlp + QuickJS (0.18.1) + FFmpeg (0.18.0 evita falta de libc++_shared.so en 0.18.1)
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.0")
 }
