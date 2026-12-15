@@ -10,6 +10,8 @@
         android:maxSdkVersion="28" />
 
     <application
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:icon="@mipmap/ic_launcher"
         android:name=".ConversorApp"
         android:allowBackup="true"
         android:extractNativeLibs="true"
