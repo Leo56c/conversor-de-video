@@ -25,6 +25,10 @@ data class DialogoMensaje(
     val esError: Boolean = false
 )
 
+data class SolicitudRenombrar(
+    val nombreSugerido: String
+)
+
 data class ConversorUiState(
     val urlYt: String = "",
     val formatoYt: FormatoYouTube = FormatoYouTube.MP4_MEJOR,
@@ -44,7 +48,8 @@ data class ConversorUiState(
     val ocupado: Boolean = false,
     val descargando: Boolean = false,
     val actualizando: Boolean = false,
-    val dialogo: DialogoMensaje? = null
+    val dialogo: DialogoMensaje? = null,
+    val renombrar: SolicitudRenombrar? = null
 )
 
 class ConversorViewModel(application: Application) : AndroidViewModel(application) {
@@ -369,28 +374,18 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                         return@launch
                     }
 
-                    val rutaPublica = withContext(Dispatchers.IO) {
-                        StorageHelper.exportToPublicDownloads(context, descargado)
-                    }
-                    val extSalida = _uiState.value.formatoSalida.extension
-
+                    archivoPendiente = descargado
                     _uiState.update {
                         it.copy(
                             ocupado = false,
                             descargando = false,
                             progreso = 100,
                             mostrarPorcentaje = false,
-                            estado = "Descarga completada.",
-                            archivoEntradaNombre = descargado.name,
-                            archivoEntradaLocalPath = descargado.absolutePath,
-                            archivoSalidaNombre = "${base}_convertido$extSalida",
-                            destinoCustomUri = null,
-                            dialogo = DialogoMensaje(
-                                "Listo",
-                                "Video descargado en:\n$rutaPublica\n\nYa quedó cargado como origen por si querés convertirlo."
-                            )
+                            estado = "Elegí el nombre del archivo...",
+                            renombrar = SolicitudRenombrar(base)
                         )
                     }
+                    return@launch
                 } else {
                     throw IllegalStateException(ultimoError ?: "No se detectó el archivo descargado.")
                 }
@@ -418,6 +413,72 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             } finally {
                 activeYtProcessId = null
+            }
+        }
+    }
+
+    private var archivoPendiente: File? = null
+
+    fun confirmarNombre(nombreElegido: String?) {
+        val original = archivoPendiente
+        archivoPendiente = null
+        if (original == null) {
+            _uiState.update { it.copy(renombrar = null) }
+            return
+        }
+        _uiState.update {
+            it.copy(renombrar = null, ocupado = true, estado = "Guardando archivo...")
+        }
+
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            try {
+                val limpio = nombreElegido.orEmpty()
+                    .filterNot { it in "\\/:*?\"<>|\r\n" }
+                    .trim()
+                    .trimEnd('.')
+
+                val archivoFinal = withContext(Dispatchers.IO) {
+                    if (limpio.isEmpty()) {
+                        original
+                    } else {
+                        val ext = original.extension
+                        val nuevoNombre = if (ext.isEmpty()) limpio else "$limpio.$ext"
+                        val destino = File(original.parentFile, nuevoNombre)
+                        if (destino.absolutePath == original.absolutePath || original.renameTo(destino)) destino else original
+                    }
+                }
+
+                val rutaPublica = withContext(Dispatchers.IO) {
+                    StorageHelper.exportToPublicDownloads(context, archivoFinal)
+                }
+                val base = archivoFinal.name.substringBeforeLast('.', archivoFinal.name)
+                val extSalida = _uiState.value.formatoSalida.extension
+
+                _uiState.update {
+                    it.copy(
+                        ocupado = false,
+                        estado = "Descarga completada.",
+                        archivoEntradaNombre = archivoFinal.name,
+                        archivoEntradaLocalPath = archivoFinal.absolutePath,
+                        archivoSalidaNombre = "${base}_convertido$extSalida",
+                        destinoCustomUri = null,
+                        dialogo = DialogoMensaje(
+                            "Listo",
+                            "Video descargado en:\n$rutaPublica\n\nYa quedó cargado como origen por si querés convertirlo."
+                        )
+                    )
+                }
+            } catch (e: Throwable) {
+                val msg = e.message ?: "No se pudo guardar el archivo."
+                appendLog("\n[ERROR] $msg")
+                _uiState.update {
+                    it.copy(
+                        ocupado = false,
+                        estado = "No se pudo guardar.",
+                        dialogo = DialogoMensaje("Error", msg, esError = true)
+                    )
+                }
             }
         }
     }
@@ -507,7 +568,7 @@ class ConversorViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
 
-            addOption("-o", File(outputDir, "%(title)s [%(id)s].%(ext)s").absolutePath)
+            addOption("-o", File(outputDir, "%(title).100s.%(ext)s").absolutePath)
         }
     }
 

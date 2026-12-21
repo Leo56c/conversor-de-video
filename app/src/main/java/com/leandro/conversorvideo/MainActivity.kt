@@ -125,6 +125,46 @@ fun ConversorScreen(vm: ConversorViewModel = viewModel()) {
         )
     }
 
+    state.renombrar?.let { req ->
+        val nombreEditado = androidx.compose.runtime.remember(req) {
+            androidx.compose.runtime.mutableStateOf(req.nombreSugerido)
+        }
+        AlertDialog(
+            onDismissRequest = { },
+            containerColor = AppColors.Surface,
+            titleContentColor = AppColors.Text,
+            textContentColor = AppColors.TextSec,
+            title = { Text("Nombre del archivo", fontWeight = FontWeight.Bold) },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = nombreEditado.value,
+                    onValueChange = { nombreEditado.value = it },
+                    label = { Text("Nombre (sin extensión)") },
+                    singleLine = true,
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = AppColors.Text,
+                        unfocusedTextColor = AppColors.Text,
+                        focusedBorderColor = AppColors.Accent,
+                        unfocusedBorderColor = AppColors.TextSec,
+                        focusedLabelColor = AppColors.Accent,
+                        unfocusedLabelColor = AppColors.TextSec,
+                        cursorColor = AppColors.Accent
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.confirmarNombre(nombreEditado.value) }) {
+                    Text("Guardar", color = AppColors.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.confirmarNombre(null) }) {
+                    Text("Nombre original", color = AppColors.TextSec)
+                }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
